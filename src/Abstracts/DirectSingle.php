@@ -3,8 +3,10 @@
 namespace GCWorld\ORM\Abstracts;
 
 use Exception;
+use GCWorld\Database\Database;
 use GCWorld\Interfaces\CommonInterface;
 use GCWorld\Interfaces\Database\DatabaseInterface;
+use GCWorld\ORM\Audit;
 use GCWorld\ORM\CommonLoader;
 use GCWorld\ORM\Config;
 use GCWorld\ORM\Interfaces\AuditInterface;
@@ -13,6 +15,7 @@ use GCWorld\ORM\ORMException;
 use GCWorld\ORM\ORMLogger;
 use PDO;
 use Redis;
+use Throwable;
 
 /**
  * Class DirectSingle.
@@ -86,6 +89,8 @@ abstract class DirectSingle implements DirectSingleInterface
      * @var bool
      */
     protected bool $_audit = true;
+
+    protected bool $_transactionalAudit = false;
 
     /**
      * @var ?string
@@ -278,19 +283,70 @@ abstract class DirectSingle implements DirectSingleInterface
      */
     public function save(): bool
     {
-        $version_field = \constant($this->myName . '::VERSION_FIELD');
-
         if (empty($this->_changed)) {
             return false;
         }
 
         $save_hook = \method_exists($this, 'saveHook');
+        if ($this->_transactionalAudit && ($this->_audit || $save_hook) && !empty($this->_auditHandler)) {
+            $db = $this->_db;
+            if (!$db instanceof Database || !\method_exists($db, 'transactional')) {
+                throw new ORMException('Transactional auditing requires Database::transactional()');
+            }
+            if ($db->getAttribute(PDO::ATTR_ERRMODE) !== PDO::ERRMODE_EXCEPTION) {
+                throw new ORMException('Transactional auditing requires PDO exception mode');
+            }
+
+            $handler = new $this->_auditHandler($this->_common);
+            if (!$handler instanceof Audit) {
+                throw new ORMException('Transactional auditing requires a GCWorld ORM Audit handler');
+            }
+
+            $primaryId = $this->{$this->primary_name};
+            try {
+                [$before, $after, $audit] = $db->transactional(
+                    fn (): array => $this->persistChanges($save_hook, $handler),
+                );
+            } catch (Throwable $failure) {
+                $this->{$this->primary_name} = $primaryId;
+                throw $failure;
+            }
+        } else {
+            [$before, $after, $audit] = $this->persistChanges($save_hook);
+        }
+
+        if ($audit !== null) {
+            $this->_lastAuditObject = $audit;
+        }
+
+        if ($save_hook && \method_exists($this, 'saveHook')) {
+            $this->saveHook($before ?: [], $after ?: [], $this->_changed);
+        }
+
+        $this->purgeCache();
+
+        $this->_lastChanged = $this->_changed;
+        $this->_changed = [];
+
+        return true;
+    }
+
+    /**
+     * @return array{array<string, mixed>|false, array<string, mixed>|false, AuditInterface|null}
+     */
+    private function persistChanges(bool $save_hook, ?Audit $transactionalAudit = null): array
+    {
+        $version_field = \constant($this->myName . '::VERSION_FIELD');
         $before    = [];
         $after     = [];
+        $audit     = null;
 
         // ============================================================================== Audit
         if ($this->_audit || $save_hook) {
             $sql = "SELECT * FROM {$this->table_name} WHERE {$this->primary_name} = :primary";
+            if ($transactionalAudit !== null) {
+                $sql .= ' FOR UPDATE';
+            }
             $qry = $this->_db->prepare($sql);
             $qry->execute([
                 ':primary' => $this->{$this->primary_name},
@@ -378,31 +434,24 @@ abstract class DirectSingle implements DirectSingleInterface
 
             // The is_array check solves issues with canInsert style objects
             if (\is_array($before) && \is_array($after) && !empty($this->_auditHandler)) {
-                /** @var AuditInterface $cAudit */
-                $cAudit = new $this->_auditHandler($this->_common);
-                $cAudit->storeLog($this->table_name, $this->{$this->primary_name}, $before, $after);
-                $this->_lastAuditObject = $cAudit;
+                if ($transactionalAudit !== null) {
+                    $transactionalAudit->storeLogInTransaction(
+                        $this->_db,
+                        $this->table_name,
+                        $this->{$this->primary_name},
+                        $before,
+                        $after,
+                    );
+                    $audit = $transactionalAudit;
+                } else {
+                    /** @var AuditInterface $audit */
+                    $audit = new $this->_auditHandler($this->_common);
+                    $audit->storeLog($this->table_name, $this->{$this->primary_name}, $before, $after);
+                }
             }
         }
 
-        if ($save_hook && \method_exists($this, 'saveHook')) {
-            if (!\is_array($before)) {
-                $before = [];
-            }
-            if (!\is_array($after)) {
-                $after = [];
-            }
-
-            $this->saveHook($before, $after, $this->_changed);
-        }
-
-        $this->purgeCache();
-
-        // Now that we have saved everything, there are no remaining changes
-        $this->_lastChanged = $this->_changed;
-        $this->_changed     = [];
-
-        return true;
+        return [$before, $after, $audit];
     }
 
     /**

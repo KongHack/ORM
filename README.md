@@ -145,6 +145,20 @@ configuration. Applications may provide a custom class implementing
 `AuditInterface`; sensitive fields should use `audit_ignore` when their values
 must not be retained in change logs.
 
+Models using the built-in audit handler can set
+`protected bool $_transactionalAudit = true;` to save row changes and their
+audit entry in one transaction. This mode requires a Database version that
+provides `Database::transactional()` and an audit connection that resolves to
+the same database object as the model connection. Provision the audit tables
+before enabling the mode, and use transactional tables such as InnoDB.
+
+The save locks the row when reading its before values. A failed audit insert
+rolls back the row write, including when the audit table is missing. This mode
+owns its transaction, so call it outside an existing transaction. Save hooks
+and cache updates run after commit. A custom subclass of `Audit` with its own
+log-writing behavior must implement that behavior in `storeLogInTransaction()`
+before opting in.
+
 ## Local development
 
 The supported local environment uses the public KongHack PHP 8.5 image:

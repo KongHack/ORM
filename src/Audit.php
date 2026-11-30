@@ -3,8 +3,8 @@
 namespace GCWorld\ORM;
 
 use Exception;
-use GCWorld\Database\Database;
 use GCWorld\Interfaces\CommonInterface;
+use GCWorld\Interfaces\Database\DatabaseInterface;
 use GCWorld\ORM\Core\AuditUtilities;
 use GCWorld\ORM\Core\CreateAuditTable;
 use GCWorld\ORM\Interfaces\AuditInterface;
@@ -97,6 +97,36 @@ class Audit implements AuditInterface
         array $after,
         mixed $memberId = null
     ): int|string {
+        return $this->writeLog(null, $table, $primaryId, $before, $after, $memberId);
+    }
+
+    /**
+     * @param array<string, mixed> $before
+     * @param array<string, mixed> $after
+     */
+    public function storeLogInTransaction(
+        DatabaseInterface $db,
+        string $table,
+        mixed $primaryId,
+        array $before,
+        array $after,
+        mixed $memberId = null,
+    ): int|string {
+        return $this->writeLog($db, $table, $primaryId, $before, $after, $memberId);
+    }
+
+    /**
+     * @param array<string, mixed> $before
+     * @param array<string, mixed> $after
+     */
+    private function writeLog(
+        ?DatabaseInterface $transaction,
+        string $table,
+        mixed $primaryId,
+        array $before,
+        array $after,
+        mixed $memberId,
+    ): int|string {
         if (!$this->canAudit) {
             return 0;
         }
@@ -123,8 +153,11 @@ class Audit implements AuditInterface
         if (null != $this->database) {
             $storeTable = $this->database . '.' . $storeTable;
         }
-        /** @var Database $db */
         $db = $this->cCommon->getDatabase($this->connection);
+        $inTransaction = $db->inTransaction();
+        if ($transaction !== null && ($db !== $transaction || !$inTransaction)) {
+            throw new ORMException('Transactional auditing requires the active model connection');
+        }
 
         // Determine only things changed.
         $cData = AuditUtilities::cleanData($table, $after, $before);
@@ -142,32 +175,31 @@ class Audit implements AuditInterface
                 (primary_id, member_id, log_request_uri, log_before, log_after)
                 VALUES
                 (:pid, :mid, :uri, :logB, :logA)';
+        $jsonFlags = $inTransaction ? JSON_THROW_ON_ERROR : 0;
+        $params = [
+            ':pid'  => $primaryId,
+            ':mid'  => $memberId,
+            ':uri'  => $request,
+            ':logB' => \json_encode($B, $jsonFlags),
+            ':logA' => \json_encode($A, $jsonFlags),
+        ];
 
         try {
             $query = $db->prepare($sql);
-            $query->execute([
-                ':pid'  => $primaryId,
-                ':mid'  => $memberId,
-                ':uri'  => $request,
-                ':logB' => \json_encode($B),
-                ':logA' => \json_encode($A),
-            ]);
+            if (!$query->execute($params) && $inTransaction) {
+                throw new ORMException('Could not write audit log inside the transaction');
+            }
             $query->closeCursor();
         } catch (PDOException $e) {
-            if (false === \stristr($e->getMessage(), 'Base table or view not found')) {
+            // Audit table creation and migration can implicitly commit the model write.
+            if ($inTransaction || false === \stristr($e->getMessage(), 'Base table or view not found')) {
                 throw $e;
             }
 
             $cCreate = new CreateAuditTable($this->cCommon->getDatabase(), $db);
             $cCreate->buildTable($table);
             $query = $db->prepare($sql);
-            $query->execute([
-                ':pid'  => $primaryId,
-                ':mid'  => $memberId,
-                ':uri'  => $request,
-                ':logB' => \json_encode($B),
-                ':logA' => \json_encode($A),
-            ]);
+            $query->execute($params);
             $query->closeCursor();
         }
 

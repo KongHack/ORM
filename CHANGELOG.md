@@ -6,6 +6,14 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased](https://github.com/KongHack/ORM/commits/master)
 
+### Added
+
+- Added opt-in transactional auditing for model saves on the same connection.
+
+### Fixed
+
+- Prevented missing audit tables from triggering schema changes inside active
+  transactions.
 
 
 ## [6.5.0](https://github.com/KongHack/ORM/releases/tag/6.5.0)
