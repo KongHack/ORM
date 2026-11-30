@@ -170,8 +170,8 @@ abstract class DirectSingle implements DirectSingleInterface
                 $cLogger->info('ORM: DS: ' . $this->table_name . ': Cache1: Blob is not empty');
 
                 try {
-                    // Suppressed intentionally: host error handlers may escalate unserialize warnings into fatal app-level errors.
                     $data = @\unserialize($blob, ['allowed_classes' => false]);
+                    // @phpstan-ignore catch.neverThrown (A host error handler can throw on an unserialize warning.)
                 } catch (Exception $e) {
                     $data = null;
                 }

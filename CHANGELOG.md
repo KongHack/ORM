@@ -10,10 +10,17 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 - Added opt-in transactional auditing for model saves on the same connection.
 
+### Changed
+
+- Reduced Dependabot version checks for Composer and GitHub Actions from weekly
+  to monthly.
+
 ### Fixed
 
 - Prevented missing audit tables from triggering schema changes inside active
   transactions.
+- Updated locked Symfony and Twig dependencies to address Composer audit
+  advisories.
 
 
 ## [6.5.0](https://github.com/KongHack/ORM/releases/tag/6.5.0)
